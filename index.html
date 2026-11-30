@@ -42,6 +42,7 @@
     <header class="topbar">
       <button class="icon-btn only-narrow" id="menuBtn" aria-label="Open menu">☰</button>
       <h1 class="view-title" id="viewTitle">All articles</h1>
+      <span class="sync-dot" id="syncDot" data-state="idle" aria-hidden="true"></span>
       <button class="icon-btn" id="refreshBtn" aria-label="Refresh feeds" title="Refresh">⟳</button>
     </header>
     <div class="toolbar" id="toolbar">
@@ -118,6 +119,11 @@
     <label for="keyInput" style="margin:10px 0 0">Access key</label>
     <p class="hint">The proxy is private. Paste your access key once on each device; it's stored only on this device.</p>
     <div class="row"><input id="keyInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste access key"><button class="btn" id="keyShow" type="button" aria-label="Show key">👁</button><button class="btn" id="keySave">Save</button></div>
+  </section>
+  <section>
+    <h3>Sync</h3>
+    <p class="hint">Feeds, categories, read state, favorites (full saved copies) and highlights sync between your devices through your private Cloudflare storage, using the access key above.</p>
+    <div class="row"><span class="hint" id="syncInfo" style="flex:1">…</span><button class="btn" id="syncBtn">Sync now</button></div>
   </section>
   <section>
     <h3>Reading</h3>

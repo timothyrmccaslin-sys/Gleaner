@@ -192,3 +192,7 @@ mark.hl { background: var(--mark); color: inherit; border-radius: 2px; padding: 
 
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .18s; }
 @media (prefers-reduced-motion: reduce) { *, ::view-transition-group(*) { animation: none !important; transition: none !important; } }
+
+.sync-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none;
+  &[data-state="ok"] { background: #4c9a52; } &[data-state="busy"] { background: var(--accent); animation: pulse 1s ease-in-out infinite; } &[data-state="error"] { background: var(--danger); } }
+@keyframes pulse { 50% { opacity: .3; } }

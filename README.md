@@ -22,6 +22,10 @@ A fast, offline-first RSS reader that installs as an app on Android, iPad/iPhone
   If the source site deletes the article, your copy still opens.
 - **Highlights:** select text in any article, then tap **Highlight** or **＋ Note**. Highlights are anchored by position plus surrounding text, so they reappear when you reopen the article. Tap one to edit its note, copy it or delete it.
 - **JSON export:** export highlights for one article (⇩ in the reader) or all of them (Highlights view or Settings). Each entry includes the article title, URL, feed, highlight text, note and an ISO timestamp.
+- **Sync between devices:** feeds, categories, read/unread state, favorites (the full saved copies, images included), highlights and sort/filter settings sync through your own Cloudflare account. Access is protected by the same access key.
+  - It is local-first. Everything works offline, and changes wait in a queue until you're back online.
+  - Gleaner syncs when the app opens, a few seconds after each change, when you return to the app, when you reconnect, every 5 minutes while it's open, and from **Settings → Sync now**. The last sync time is shown there.
+  - A new device pulls everything as soon as you enter the key, then refreshes the feeds.
 - **Full text on demand:** the ¶ button loads the full article for feeds that only include summaries.
 - **OPML** import and export.
 - **PWA:**
@@ -57,8 +61,29 @@ Deploy your own copy:
 ```sh
 cd worker
 npx wrangler secret put ACCESS_KEY   # paste a long random key
+npx wrangler d1 create gleaner-sync  # put its id in wrangler.toml
+npx wrangler d1 execute gleaner-sync --remote --file=schema.sql
 npx wrangler deploy                  # edit ALLOWED_ORIGINS in wrangler.toml first
 ```
+
+## How sync works
+
+The same Worker serves `/sync/pull`, `/sync/push` and `/sync/blob/…`, all behind the access key. Data lives in a free **Cloudflare D1** database (`gleaner-sync`; see `worker/schema.sql`):
+
+- Each change is stored as a record with an `updatedAt` time. Deletions are kept as tombstones, so they spread to other devices too.
+- The server gives every change a sequence number, and each device pulls whatever came after the last number it saw.
+- Conflicts are last-write-wins per record. Highlights merge by id, so highlights made on two devices are both kept.
+- Feed ids come from the feed URL, so the same feed added on two devices becomes one.
+- A favorite's full copy (readable HTML, page snapshot, raw HTML and images) is packed into one bundle, gzip-compressed in the browser, and stored as 900 KB chunks.
+- Article text itself is not synced. Each device re-fetches it from the feeds, and only the read state travels.
+
+Free-plan limits that apply:
+
+- D1 allows 500 MB per database. That is roughly 1,000–2,000 saved favorites, since a typical news article is about 0.2–0.5 MB after compression.
+- D1 allows 100,000 row writes per day.
+- One saved article is capped at about 54 MB compressed.
+
+R2 storage was not used because it needs billing set up.
 
 ## Tech
 

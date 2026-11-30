@@ -7,4 +7,10 @@ workers_dev = true
 # Comma-separated list of origins allowed to use the proxy (localhost is always allowed for dev).
 ALLOWED_ORIGINS = "https://timothyrmccaslin-sys.github.io"
 
+# Device sync storage. Create your own with `npx wrangler d1 create gleaner-sync`, then run schema.sql.
+[[d1_databases]]
+binding = "DB"
+database_name = "gleaner-sync"
+database_id = "ac644a64-2f19-4814-bbeb-4b617adc9242"
+
 # ACCESS_KEY is a secret, not a var: set it with `npx wrangler secret put ACCESS_KEY`.

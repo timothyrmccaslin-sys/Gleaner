@@ -6,6 +6,7 @@ import { saveFavorite, hydrateAssets, snapshotForFrame, removeFavorite } from '.
 import { sanitize } from './sanitize.js';
 import { fetchText, DEFAULT_PROXY } from './net.js';
 import { Readability } from '../vendor/readability-esm.js';
+import { syncNow, startAutoSync, syncState, downloadBundle, pendingCount } from './sync.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => {
@@ -274,7 +275,12 @@ function closeReader() {
 
 async function openArticle(id) {
   const item = S.items.find(i => i.id === id);
-  const fav = S.favIds.has(id) ? await db.get('favorites', id) : null;
+  let fav = S.favIds.has(id) ? await db.get('favorites', id) : null;
+  if (fav?._pending) {
+    status('Downloading saved article…');
+    try { fav = await downloadBundle(fav); } catch { toast('Saved copy not downloaded yet — showing feed text'); }
+    status('');
+  }
   if (!item && !fav) { toast('Article not found'); return go({ article: null }, true); }
   const feed = feedById(item?.feedId || fav?.feedId);
   const art = {
@@ -316,7 +322,7 @@ async function renderArticle(art, mode = 'read') {
   }
   const transient = S.transient.get(art.id);
   let html, base = art.url;
-  if (isFav) html = sanitize(fav.contentHtml, fav.url);
+  if (isFav) html = sanitize(fav.contentHtml || fav.feedContent || item?.content || item?.summary || '', fav.url);
   else if (transient) html = transient.content;
   else html = sanitize(item.content && item.content.length > (item.summary || '').length ? item.content : item.summary || item.content || '', item.link);
   const short = !isFav && !transient && (html.replace(/<[^>]+>/g, '').length < 600);
@@ -570,6 +576,7 @@ async function loadSettings() {
 async function openSettings() {
   $('#proxyInput').value = S.settings.proxy || '';
   $('#keyInput').value = S.settings.accessKey || ''; $('#keyInput').type = 'password';
+  renderSyncInfo();
   $('#autoRefresh').checked = S.settings.autoRefresh;
   $('#markOnOpen').checked = S.settings.markOnOpen;
   $('#retention').value = String(S.settings.retention);
@@ -580,7 +587,25 @@ async function openSettings() {
   $('#persistBtn').hidden = !!persisted;
 }
 const setS = (k, v) => { S.settings[k] = v; return db.setSetting(k, v); };
-$('#keySave').addEventListener('click', async () => { await setS('accessKey', $('#keyInput').value.trim()); keyPrompted = false; toast($('#keyInput').value.trim() ? 'Access key saved' : 'Access key cleared'); if (S.feeds.length) refresh(false); });
+async function renderSyncInfo() {
+  const box = $('#syncInfo'); if (!box) return;
+  const last = await db.getSetting('lastSync', 0), pend = await pendingCount();
+  box.textContent = `${syncState.running ? 'Syncing…' : syncState.lastError ? '⚠ ' + syncState.status : last ? 'Last synced ' + ago(last) + ' (' + fmtDate(last) + ')' : (S.settings.accessKey ? 'Not synced yet' : 'Add your access key to sync')}${pend ? ` · ${pend} change${pend > 1 ? 's' : ''} waiting` : ''}`;
+}
+$('#syncBtn').addEventListener('click', async () => { $('#syncBtn').disabled = true; await syncNow('manual'); $('#syncBtn').disabled = false; renderSyncInfo(); toast(syncState.lastError ? 'Sync failed: ' + syncState.lastError : 'Synced'); });
+addEventListener('gleaner:syncstatus', () => { renderSyncInfo(); $('#syncDot')?.setAttribute('data-state', syncState.running ? 'busy' : syncState.lastError ? 'error' : 'ok'); $('#syncDot')?.setAttribute('title', syncState.status); });
+addEventListener('gleaner:synced', async e => {
+  const r = e.detail;
+  if (!r.changed) return;
+  await loadSettings();
+  setSeg($('#sortSeg'), 'sort', S.sort); setSeg($('#timeSeg'), 'time', S.time); $('#unreadOnly').checked = S.unreadOnly;
+  await loadAll(); renderNav();
+  if (S.route.view === 'cat' && !S.cats.some(c => c.id === S.route.id) || S.route.view === 'feed' && !feedById(S.route.id)) go({ view: 'all', id: null, article: null }, true);
+  else await buildList();
+  markCurrentRow();
+  if (r.newFeeds) refresh(false);
+});
+$('#keySave').addEventListener('click', async () => { await setS('accessKey', $('#keyInput').value.trim()); keyPrompted = false; toast($('#keyInput').value.trim() ? 'Access key saved — syncing…' : 'Access key cleared'); await syncNow('key'); renderSyncInfo(); if (S.feeds.length) refresh(false); });
 $('#keyShow').addEventListener('click', () => { const i = $('#keyInput'); i.type = i.type === 'password' ? 'text' : 'password'; });
 let keyPrompted = false;
 addEventListener('gleaner:needkey', e => {
@@ -597,7 +622,8 @@ $('#keyForm').addEventListener('submit', async e => {
   const k = $('#keyDlgInput').value.trim();
   if (!k) return;
   await setS('accessKey', k); keyPrompted = false;
-  toast('Access key saved — refreshing…');
+  toast('Access key saved — syncing…');
+  await syncNow('key');
   if (S.feeds.length) refresh(false);
 });
 $('#proxySave').addEventListener('click', async () => { await setS('proxy', $('#proxyInput').value.trim()); toast('Proxy saved'); });
@@ -618,7 +644,7 @@ $('#opmlFile').addEventListener('change', async e => {
       if (have.has(en.url)) continue;
       let cat = en.category ? S.cats.find(c => c.name === en.category) : null;
       if (en.category && !cat) cat = await createCategory(en.category);
-      await db.put('feeds', { id: db.uid(), url: en.url, title: en.title, siteUrl: en.siteUrl, categoryId: cat?.id || null, addedAt: Date.now(), lastFetched: 0, error: null });
+      await db.put('feeds', { id: F.feedIdFor(en.url), url: en.url, title: en.title, siteUrl: en.siteUrl, categoryId: cat?.id || null, addedAt: Date.now(), lastFetched: 0, error: null });
       have.add(en.url); n++;
     }
     await loadAll(); renderNav();
@@ -670,6 +696,8 @@ async function boot() {
     const shared = params.get('share_url') || (params.get('share_text') || '').match(/https?:\/\/\S+/)?.[0];
     if (!location.hash) history.replaceState(null, '', '#/all');
     await onRoute();
+    startAutoSync();
+    if (S.settings.accessKey) await syncNow('open');
     if (shared) { history.replaceState(null, '', location.pathname + location.hash); openAdd(shared); }
     S.ready = true;
     if (S.settings.autoRefresh && navigator.onLine && Date.now() - (await db.getSetting('lastRefresh', 0)) > 10 * 60e3) refresh(false);

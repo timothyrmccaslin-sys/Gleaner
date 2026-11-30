@@ -1,14 +1,19 @@
 // Minimal promise wrapper around IndexedDB. Every bit of Gleaner's data lives here.
 const DB_NAME = 'gleaner';
-const VERSION = 1;
+const VERSION = 2;
 let dbp;
 
 export function openDB() {
   if (dbp) return dbp;
   dbp = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, VERSION);
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = e => {
       const db = req.result;
+      if (e.oldVersion < 2) {
+        db.createObjectStore('outbox', { keyPath: 'key' });   // pending sync changes
+        db.createObjectStore('reads', { keyPath: 'id' });     // synced read/unread state per item
+      }
+      if (e.oldVersion >= 1) return;
       db.createObjectStore('categories', { keyPath: 'id' });
       const feeds = db.createObjectStore('feeds', { keyPath: 'id' });
       feeds.createIndex('url', 'url', { unique: true });
@@ -46,53 +51,84 @@ export async function getAll(store, index, query) {
   const os = db.transaction(store).objectStore(store);
   return wrap((index ? os.index(index) : os).getAll(query));
 }
-export async function put(store, value) {
-  const db = await openDB();
-  const tx = db.transaction(store, 'readwrite');
-  tx.objectStore(store).put(value);
-  await done(tx);
-  return value;
+// ---- change tracking for sync ----
+export const SYNCED = { categories: 'id', feeds: 'id', favorites: 'id', highlights: 'id', settings: 'key', reads: 'id' };
+export const SYNC_SETTINGS = new Set(['sort', 'time', 'unreadOnly', 'retention', 'autoRefresh', 'markOnOpen']);
+const okey = (store, id) => store + '\u0001' + id;
+let changeListener = null;
+export function onLocalChange(fn) { changeListener = fn; }
+
+/** Prepare a write: stamps updatedAt and returns the outbox entry (or null if not synced). */
+function track(store, value, opts) {
+  if (opts.fromSync || opts.sync === false) return null;
+  if (store === 'items') return null; // read state is tracked through the 'reads' store
+  if (!SYNCED[store]) return null;
+  if (store === 'settings' && !SYNC_SETTINGS.has(value.key)) return null;
+  value.updatedAt = Math.max(Date.now(), (value.updatedAt || 0) + 1);
+  return { key: okey(store, value[SYNCED[store]]), store, id: value[SYNCED[store]], updatedAt: value.updatedAt, deleted: false };
 }
-export async function putMany(store, values) {
+function writeTx(db, stores) { return db.transaction([...new Set(stores)], 'readwrite'); }
+
+export async function put(store, value, opts = {}) {
+  return putMany(store, [value], opts).then(() => value);
+}
+export async function putMany(store, values, opts = {}) {
   if (!values.length) return;
   const db = await openDB();
-  const tx = db.transaction(store, 'readwrite');
+  const tracked = values.map(v => track(store, v, opts));
+  const readEntries = [];
+  if (store === 'items' && !opts.fromSync && opts.sync !== false) {
+    for (const v of values) {
+      const r = { id: v.id, read: !!v.read, updatedAt: Date.now() };
+      readEntries.push(r);
+      tracked.push({ key: okey('reads', v.id), store: 'reads', id: v.id, updatedAt: r.updatedAt, deleted: false });
+    }
+  }
+  const outs = tracked.filter(Boolean);
+  const tx = writeTx(db, [store, ...(outs.length ? ['outbox'] : []), ...(readEntries.length ? ['reads'] : [])]);
   const os = tx.objectStore(store);
   for (const v of values) os.put(v);
+  for (const r of readEntries) tx.objectStore('reads').put(r);
+  for (const o of outs) tx.objectStore('outbox').put(o);
   await done(tx);
+  if (outs.length) changeListener?.();
 }
-export async function del(store, key) {
-  const db = await openDB();
-  const tx = db.transaction(store, 'readwrite');
-  tx.objectStore(store).delete(key);
-  await done(tx);
-}
-export async function delMany(store, keys) {
+export async function del(store, key, opts = {}) { return delMany(store, [key], opts); }
+export async function delMany(store, keys, opts = {}) {
   if (!keys.length) return;
   const db = await openDB();
-  const tx = db.transaction(store, 'readwrite');
+  const tracking = SYNCED[store] && store !== 'reads' && !opts.fromSync && opts.sync !== false && (store !== 'settings');
+  const tx = writeTx(db, tracking ? [store, 'outbox'] : [store]);
   const os = tx.objectStore(store);
-  for (const k of keys) os.delete(k);
+  const now = Date.now();
+  for (const k of keys) {
+    os.delete(k);
+    if (tracking) tx.objectStore('outbox').put({ key: okey(store, k), store, id: k, updatedAt: now, deleted: true });
+  }
   await done(tx);
+  if (tracking) changeListener?.();
 }
 export async function getKeys(store, index, query) {
   const db = await openDB();
   const os = db.transaction(store).objectStore(store);
   return wrap((index ? os.index(index) : os).getAllKeys(query));
 }
-/** Insert new items without clobbering read/starred state on existing ones. Returns count added. */
+/** Insert new items without clobbering read state on existing ones (applies synced read state). Returns count added. */
 export async function mergeItems(items) {
   if (!items.length) return 0;
   const db = await openDB();
-  const tx = db.transaction('items', 'readwrite');
-  const os = tx.objectStore('items');
+  const tx = db.transaction(['items', 'reads'], 'readwrite');
+  const os = tx.objectStore('items'), reads = tx.objectStore('reads');
   let added = 0;
   for (const it of items) {
     const r = os.get(it.id);
     r.onsuccess = () => {
       const old = r.result;
-      if (!old) { os.put(it); added++; }
-      else {
+      if (!old) {
+        const rs = reads.get(it.id);
+        rs.onsuccess = () => { os.put(rs.result ? { ...it, read: rs.result.read } : it); };
+        added++;
+      } else {
         // refresh content/title but keep user state and first-seen date
         os.put({ ...it, read: old.read, fetchedAt: old.fetchedAt, published: old.published || it.published });
       }
@@ -106,7 +142,7 @@ export async function getSetting(key, fallback) {
   const r = await get('settings', key);
   return r ? r.value : fallback;
 }
-export function setSetting(key, value) { return put('settings', { key, value }); }
+export function setSetting(key, value, opts) { return put('settings', { key, value }, opts); }
 
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 

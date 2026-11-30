@@ -17,6 +17,9 @@
  * where ACCESS_KEY is a Worker *secret* (never stored in this repo). Set it with
  *   npx wrangler secret put ACCESS_KEY
  * If the secret is missing the proxy refuses everything (fails closed).
+ *
+ * Sync (same key): /sync/pull, /sync/push, /sync/blob/:favId[/:part] backed by D1 (binding DB).
+ * See syncHandler() below.
  */
 
 const MAX_BYTES = 15 * 1024 * 1024;
@@ -29,23 +32,29 @@ export default {
   async fetch(request, env) {
     const origin = request.headers.get('Origin') || '';
     const allowed = isAllowedOrigin(origin, env);
+    const reqUrl = new URL(request.url);
+    const isSync = reqUrl.pathname.startsWith('/sync/');
     const cors = allowed ? {
       'Access-Control-Allow-Origin': origin,
-      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-      'Access-Control-Allow-Headers': 'Accept, X-Gleaner-Key',
+      'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Accept, Content-Type, X-Gleaner-Key, X-Gleaner-Space',
       'Access-Control-Expose-Headers': 'X-Final-URL, Content-Type',
       'Access-Control-Max-Age': '86400',
       'Vary': 'Origin',
     } : { 'Vary': 'Origin' };
 
     if (request.method === 'OPTIONS') return new Response(null, { status: allowed ? 204 : 403, headers: cors });
-    if (request.method !== 'GET' && request.method !== 'HEAD') return err(405, 'Method not allowed', cors);
+    const okMethods = isSync ? ['GET', 'POST', 'PUT', 'DELETE'] : ['GET', 'HEAD'];
+    if (!okMethods.includes(request.method)) return err(405, 'Method not allowed', cors);
     if (!allowed) return err(403, 'Origin not allowed', cors);
     if (!(await keyOk(request.headers.get('X-Gleaner-Key'), env && env.ACCESS_KEY))) {
       return err(401, 'Access key required', { ...cors, 'WWW-Authenticate': 'X-Gleaner-Key' });
     }
+    if (isSync) {
+      try { return await syncHandler(request, env, reqUrl, cors); }
+      catch (e) { return err(500, 'Sync error: ' + String(e && e.message || e).slice(0, 200), cors); }
+    }
 
-    const reqUrl = new URL(request.url);
     if (reqUrl.pathname === '/health') return json({ ok: true }, cors);
     const raw = reqUrl.searchParams.get('url');
     if (!raw) return err(400, 'Missing ?url=', cors);
@@ -174,4 +183,82 @@ function isPrivateV6(ip) {
 function err(status, message, cors) { return json({ error: message }, cors, status); }
 function json(obj, cors, status = 200) {
   return new Response(JSON.stringify(obj), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+}
+
+// ---------------- Sync (D1) ----------------
+const STORES = new Set(['categories', 'feeds', 'favorites', 'highlights', 'settings', 'reads']);
+const MAX_PUSH = 24;              // worst case 24 upserts + 24 blob deletes + 1 = 49 D1 queries (free plan cap: 50)
+const MAX_DATA = 256 * 1024;      // per record JSON
+const MAX_PART = 1024 * 1024;     // per blob part (D1 rows max out at 2 MB)
+const MAX_PARTS = 64;
+
+async function syncHandler(request, env, url, cors) {
+  if (!env.DB) return err(503, 'Sync storage not configured', cors);
+  const db = env.DB;
+  const path = url.pathname.split('/').filter(Boolean); // ['sync', ...]
+  const op = path[1];
+  // Optional isolated namespace (used by automated tests); '' is the real data.
+  const space = request.headers.get('X-Gleaner-Space') || '';
+  if (!/^[a-z0-9-]{0,40}$/.test(space)) return err(400, 'Bad space', cors);
+
+  if (op === 'pull' && request.method === 'GET') {
+    const since = Math.max(0, parseInt(url.searchParams.get('since') || '0', 10) || 0);
+    const limit = Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit') || '500', 10) || 500));
+    const { results } = await db.prepare('SELECT store, id, data, updated_at, deleted, seq FROM records WHERE space = ? AND seq > ? ORDER BY seq LIMIT ?').bind(space, since, limit).all();
+    const next = results.length ? results[results.length - 1].seq : since;
+    return json({ changes: results, next, more: results.length === limit }, cors);
+  }
+
+  if (op === 'push' && request.method === 'POST') {
+    const len = Number(request.headers.get('Content-Length') || 0);
+    if (len > MAX_PUSH * MAX_DATA) return err(413, 'Push too large', cors);
+    const body = await request.json();
+    const changes = Array.isArray(body && body.changes) ? body.changes : null;
+    if (!changes || changes.length > MAX_PUSH) return err(400, `Send 1-${MAX_PUSH} changes`, cors);
+    const stmts = [];
+    const upsert = db.prepare(`INSERT INTO records (space, store, id, data, updated_at, deleted, seq)
+      VALUES (?7, ?1, ?2, ?3, ?4, ?5, (SELECT v FROM counter WHERE k = 1) + ?6)
+      ON CONFLICT (space, store, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, deleted = excluded.deleted, seq = excluded.seq
+      WHERE excluded.updated_at > records.updated_at`);
+    let n = 0;
+    for (const c of changes) {
+      if (!c || !STORES.has(c.store) || typeof c.id !== 'string' || !c.id || c.id.length > 200) return err(400, 'Bad change', cors);
+      const updated = Number(c.updatedAt);
+      if (!Number.isFinite(updated) || updated <= 0) return err(400, 'Bad updatedAt', cors);
+      const deleted = c.deleted ? 1 : 0;
+      const data = deleted ? null : (typeof c.data === 'string' ? c.data : JSON.stringify(c.data ?? null));
+      if (data && data.length > MAX_DATA) return err(413, 'Record too large', cors);
+      stmts.push(upsert.bind(c.store, c.id, data, updated, deleted, ++n, space));
+      if (deleted && c.store === 'favorites') stmts.push(db.prepare('DELETE FROM blobs WHERE space = ? AND fav_id = ?').bind(space, c.id));
+    }
+    stmts.push(db.prepare('UPDATE counter SET v = v + ? WHERE k = 1').bind(n));
+    await db.batch(stmts); // one transaction
+    return json({ ok: true, count: n }, cors);
+  }
+
+  if (op === 'blob') {
+    const favId = path[2];
+    if (!favId || favId.length > 200) return err(400, 'Bad id', cors);
+    if (request.method === 'DELETE') {
+      await db.prepare('DELETE FROM blobs WHERE space = ? AND fav_id = ?').bind(space, favId).run();
+      return json({ ok: true }, cors);
+    }
+    const part = parseInt(path[3], 10);
+    if (!(part >= 0 && part < MAX_PARTS)) return err(400, 'Bad part', cors);
+    if (request.method === 'PUT') {
+      const len = Number(request.headers.get('Content-Length') || 0);
+      if (len > MAX_PART) return err(413, 'Part too large', cors);
+      const buf = await request.arrayBuffer();
+      if (buf.byteLength > MAX_PART || !buf.byteLength) return err(413, 'Bad part size', cors);
+      await db.prepare('INSERT OR REPLACE INTO blobs (space, fav_id, part, data) VALUES (?, ?, ?, ?)').bind(space, favId, part, buf).run();
+      return json({ ok: true, bytes: buf.byteLength }, cors);
+    }
+    if (request.method === 'GET') {
+      const row = await db.prepare('SELECT data FROM blobs WHERE space = ? AND fav_id = ? AND part = ?').bind(space, favId, part).first();
+      if (!row) return err(404, 'Not found', cors);
+      const bytes = row.data instanceof ArrayBuffer ? new Uint8Array(row.data) : new Uint8Array(row.data);
+      return new Response(bytes, { headers: { ...cors, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' } });
+    }
+  }
+  return err(404, 'Unknown sync endpoint', cors);
 }

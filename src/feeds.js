@@ -170,11 +170,14 @@ function firstImg(html, base) {
   return abs(m[1].replace(/&amp;/g, '&'), base);
 }
 
+/** Deterministic feed id so the same feed added on two devices merges into one. */
+export const feedIdFor = url => 'f_' + db.hash(url);
+
 export async function addFeed(input, categoryId) {
   const { url, feed } = await resolveFeed(input);
   const existing = (await db.getAll('feeds', 'url', url))[0];
   if (existing) throw new Error(`Already subscribed to “${existing.title}”.`);
-  const f = { id: db.uid(), url, title: (feed.title || url).trim(), siteUrl: feed.siteUrl, categoryId: categoryId || null, addedAt: Date.now(), lastFetched: Date.now(), error: null };
+  const f = { id: feedIdFor(url), url, title: (feed.title || url).trim(), siteUrl: feed.siteUrl, categoryId: categoryId || null, addedAt: Date.now(), lastFetched: Date.now(), error: null };
   await db.put('feeds', f);
   await db.mergeItems(toItems(f.id, feed));
   return f;
@@ -186,10 +189,10 @@ export async function refreshFeed(f) {
     const parsed = parseFeed(r.text, r.finalUrl);
     if (!parsed) throw new Error('Not a feed anymore');
     const added = await db.mergeItems(toItems(f.id, parsed));
-    await db.put('feeds', { ...f, lastFetched: Date.now(), error: null });
+    await db.put('feeds', { ...f, lastFetched: Date.now(), error: null }, { sync: false });
     return added;
   } catch (e) {
-    if (navigator.onLine !== false) await db.put('feeds', { ...f, error: e.message, lastFetched: Date.now() });
+    if (navigator.onLine !== false) await db.put('feeds', { ...f, error: e.message, lastFetched: Date.now() }, { sync: false });
     throw e;
   }
 }
@@ -219,11 +222,11 @@ export async function prune(days) {
   await db.delMany('items', old.filter(i => !keep.has(i.id) && i.fetchedAt < cutoff).map(i => i.id));
 }
 
-export async function deleteFeed(id) {
+export async function deleteFeed(id, opts = {}) {
   const keys = await db.getKeys('items', 'feedId', id);
   const keep = new Set(await db.getKeys('favorites'));
   await db.delMany('items', keys.filter(k => !keep.has(k)));
-  await db.del('feeds', id);
+  await db.del('feeds', id, opts);
 }
 
 // ---- OPML ----
