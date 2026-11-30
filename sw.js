@@ -1,5 +1,5 @@
 // Gleaner service worker: app-shell caching. Feed/article data lives in IndexedDB, not here.
-const VERSION = 'gleaner-v1';
+const VERSION = 'gleaner-v2';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'src/styles.css', 'src/app.js', 'src/db.js', 'src/net.js', 'src/feeds.js',
   'src/archive.js', 'src/highlights.js', 'src/sanitize.js', 'vendor/readability-esm.js',

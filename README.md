@@ -43,7 +43,7 @@ Browsers block web apps from reading most other sites (CORS). Gleaner tries a di
 
 - GET, HEAD and OPTIONS only; http(s) on default ports only; no credentials in URLs.
 - Loopback, private, link-local, CGNAT, metadata and other internal addresses are blocked. This covers literal IPs and DNS answers, and is re-checked on every redirect.
-- 15 s timeout and 15 MB cap; cookies are never forwarded.
+- 20 s timeout and 15 MB cap; cookies are never forwarded.
 - CORS answers only the Gleaner origin, plus localhost for development.
 - No secrets or API keys.
 

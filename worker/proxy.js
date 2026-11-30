@@ -9,13 +9,13 @@
  *
  * Safeguards: GET/HEAD/OPTIONS only · http(s) on default ports only · no credentials
  * in URLs · private / loopback / link-local / internal hosts blocked (literal IPs and
- * DNS answers, checked on every redirect hop) · 15 s timeout · 15 MB cap · cookies
+ * DNS answers, checked on every redirect hop) · 20 s timeout · 15 MB cap · cookies
  * never forwarded either way · CORS limited to ALLOWED_ORIGINS (+ localhost).
  * No secrets are needed or stored.
  */
 
 const MAX_BYTES = 15 * 1024 * 1024;
-const TIMEOUT_MS = 15000;
+const TIMEOUT_MS = 20000;
 const MAX_REDIRECTS = 5;
 const DEFAULT_ORIGINS = 'https://timothyrmccaslin-sys.github.io';
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 GleanerRSS/1.0 (+https://github.com/timothyrmccaslin-sys/Gleaner)';

@@ -18,7 +18,7 @@ function timeout(ms) { return AbortSignal.timeout ? AbortSignal.timeout(ms) : un
 export async function xfetch(url, opts = {}) {
   const u = new URL(url);
   const headers = opts.accept ? { Accept: opts.accept } : undefined;
-  const ms = opts.ms || 20000;
+  const ms = opts.ms || 25000;
   let lastErr;
   if (!directBlocked.has(u.host) && opts.direct !== false) {
     try {
