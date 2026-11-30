@@ -36,7 +36,14 @@ export async function xfetch(url, opts = {}) {
   if (!base) throw new Error('This site blocks direct browser access. Set a fetch proxy in Settings.');
   const pu = new URL(base);
   pu.searchParams.set('url', u.toString());
-  const res = await fetch(pu, { headers, credentials: 'omit', signal: timeout(ms + 5000) });
+  const key = (await getSetting('accessKey', '') || '').trim();
+  const res = await fetch(pu, { headers: { ...(headers || {}), ...(key ? { 'X-Gleaner-Key': key } : {}) }, credentials: 'omit', signal: timeout(ms + 5000) });
+  if (res.status === 401) {
+    dispatchEvent(new CustomEvent('gleaner:needkey', { detail: { hadKey: !!key } }));
+    const e = new Error(key ? 'Access key rejected — check it in Settings' : 'Access key required — add it in Settings');
+    e.code = 'NEED_KEY';
+    throw e;
+  }
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     try { const j = await res.clone().json(); if (j.error) msg = j.error; } catch {}

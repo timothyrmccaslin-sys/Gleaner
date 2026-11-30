@@ -11,7 +11,12 @@
  * in URLs · private / loopback / link-local / internal hosts blocked (literal IPs and
  * DNS answers, checked on every redirect hop) · 20 s timeout · 15 MB cap · cookies
  * never forwarded either way · CORS limited to ALLOWED_ORIGINS (+ localhost).
- * No secrets are needed or stored.
+ *
+ * Private access: every non-OPTIONS request must carry the header
+ *   X-Gleaner-Key: <ACCESS_KEY>
+ * where ACCESS_KEY is a Worker *secret* (never stored in this repo). Set it with
+ *   npx wrangler secret put ACCESS_KEY
+ * If the secret is missing the proxy refuses everything (fails closed).
  */
 
 const MAX_BYTES = 15 * 1024 * 1024;
@@ -27,7 +32,7 @@ export default {
     const cors = allowed ? {
       'Access-Control-Allow-Origin': origin,
       'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-      'Access-Control-Allow-Headers': 'Accept',
+      'Access-Control-Allow-Headers': 'Accept, X-Gleaner-Key',
       'Access-Control-Expose-Headers': 'X-Final-URL, Content-Type',
       'Access-Control-Max-Age': '86400',
       'Vary': 'Origin',
@@ -36,6 +41,9 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { status: allowed ? 204 : 403, headers: cors });
     if (request.method !== 'GET' && request.method !== 'HEAD') return err(405, 'Method not allowed', cors);
     if (!allowed) return err(403, 'Origin not allowed', cors);
+    if (!(await keyOk(request.headers.get('X-Gleaner-Key'), env && env.ACCESS_KEY))) {
+      return err(401, 'Access key required', { ...cors, 'WWW-Authenticate': 'X-Gleaner-Key' });
+    }
 
     const reqUrl = new URL(request.url);
     if (reqUrl.pathname === '/health') return json({ ok: true }, cors);
@@ -97,6 +105,17 @@ export default {
     }
   },
 };
+
+/** Constant-time key check (hash both sides to equal length, then XOR-compare). */
+async function keyOk(given, expected) {
+  if (!expected || typeof given !== 'string' || !given) return false;
+  const enc = new TextEncoder();
+  const [a, b] = await Promise.all([given, expected].map(v => crypto.subtle.digest('SHA-256', enc.encode(v))));
+  const x = new Uint8Array(a), y = new Uint8Array(b);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
 
 function isAllowedOrigin(origin, env) {
   if (!origin) return false;

@@ -557,6 +557,7 @@ $('#newCatInput').addEventListener('keydown', e => { if (e.key === 'Enter') $('#
 async function loadSettings() {
   S.settings = {
     proxy: await db.getSetting('proxy', DEFAULT_PROXY),
+    accessKey: await db.getSetting('accessKey', ''),
     autoRefresh: await db.getSetting('autoRefresh', true),
     markOnOpen: await db.getSetting('markOnOpen', true),
     retention: await db.getSetting('retention', 90),
@@ -568,6 +569,7 @@ async function loadSettings() {
 }
 async function openSettings() {
   $('#proxyInput').value = S.settings.proxy || '';
+  $('#keyInput').value = S.settings.accessKey || ''; $('#keyInput').type = 'password';
   $('#autoRefresh').checked = S.settings.autoRefresh;
   $('#markOnOpen').checked = S.settings.markOnOpen;
   $('#retention').value = String(S.settings.retention);
@@ -578,6 +580,26 @@ async function openSettings() {
   $('#persistBtn').hidden = !!persisted;
 }
 const setS = (k, v) => { S.settings[k] = v; return db.setSetting(k, v); };
+$('#keySave').addEventListener('click', async () => { await setS('accessKey', $('#keyInput').value.trim()); keyPrompted = false; toast($('#keyInput').value.trim() ? 'Access key saved' : 'Access key cleared'); if (S.feeds.length) refresh(false); });
+$('#keyShow').addEventListener('click', () => { const i = $('#keyInput'); i.type = i.type === 'password' ? 'text' : 'password'; });
+let keyPrompted = false;
+addEventListener('gleaner:needkey', e => {
+  if (keyPrompted || $('#keyDlg').open) return;
+  keyPrompted = true;
+  $('#keyDlgMsg').textContent = e.detail?.hadKey
+    ? 'The proxy rejected the saved access key. Paste the correct key to load feeds and save articles.'
+    : 'Gleaner\u2019s fetch proxy is private. Enter your access key to load feeds and save articles. You only need to do this once on this device.';
+  $('#keyDlgInput').value = '';
+  $('#keyDlg').showModal();
+});
+$('#keyForm').addEventListener('submit', async e => {
+  if (e.submitter?.value !== 'ok') return;
+  const k = $('#keyDlgInput').value.trim();
+  if (!k) return;
+  await setS('accessKey', k); keyPrompted = false;
+  toast('Access key saved — refreshing…');
+  if (S.feeds.length) refresh(false);
+});
 $('#proxySave').addEventListener('click', async () => { await setS('proxy', $('#proxyInput').value.trim()); toast('Proxy saved'); });
 $('#autoRefresh').addEventListener('change', e => setS('autoRefresh', e.target.checked));
 $('#markOnOpen').addEventListener('change', e => setS('markOnOpen', e.target.checked));

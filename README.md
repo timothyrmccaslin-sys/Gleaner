@@ -45,14 +45,19 @@ Browsers block web apps from reading most other sites (CORS). Gleaner tries a di
 - Loopback, private, link-local, CGNAT, metadata and other internal addresses are blocked. This covers literal IPs and DNS answers, and is re-checked on every redirect.
 - 20 s timeout and 15 MB cap; cookies are never forwarded.
 - CORS answers only the Gleaner origin, plus localhost for development.
-- No secrets or API keys.
+- **Private:** every request must carry an `X-Gleaner-Key` header that matches the Worker's `ACCESS_KEY` secret. The check is constant-time. Requests without the key, or with the wrong one, get a 401. If the secret isn't set, the proxy refuses every request.
+- The key lives only in Cloudflare's encrypted secret store and on your own devices. It is never in this repo.
+
+**First run on a new device:** open Settings → *Access key*, paste your key and tap Save. If the key is missing or wrong, Gleaner shows a prompt asking for it. The key is stored only in that device's IndexedDB.
 
 To change it, set your own proxy URL in Settings.
 
 Deploy your own copy:
 
 ```sh
-cd worker && npx wrangler deploy   # edit ALLOWED_ORIGINS in wrangler.toml first
+cd worker
+npx wrangler secret put ACCESS_KEY   # paste a long random key
+npx wrangler deploy                  # edit ALLOWED_ORIGINS in wrangler.toml first
 ```
 
 ## Tech

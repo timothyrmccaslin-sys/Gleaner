@@ -115,6 +115,9 @@
     <h3>Fetch proxy</h3>
     <p class="hint">Most sites don't allow browsers to read their feeds directly. Gleaner tries a direct fetch first, then this proxy.</p>
     <div class="row"><input id="proxyInput" type="url" placeholder="https://your-proxy.workers.dev/"><button class="btn" id="proxySave">Save</button></div>
+    <label for="keyInput" style="margin:10px 0 0">Access key</label>
+    <p class="hint">The proxy is private. Paste your access key once on each device; it's stored only on this device.</p>
+    <div class="row"><input id="keyInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste access key"><button class="btn" id="keyShow" type="button" aria-label="Show key">👁</button><button class="btn" id="keySave">Save</button></div>
   </section>
   <section>
     <h3>Reading</h3>
@@ -139,6 +142,18 @@
     <button class="btn" id="persistBtn">Ask browser to keep data permanently</button>
   </section>
   <p class="hint">Gleaner keeps everything on this device in IndexedDB. <a href="https://github.com/timothyrmccaslin-sys/Gleaner" target="_blank" rel="noopener">Source &amp; credits</a></p>
+</dialog>
+
+<dialog id="keyDlg" class="dlg">
+  <form method="dialog" id="keyForm">
+    <h2>Access key needed</h2>
+    <p class="hint" id="keyDlgMsg">Gleaner's fetch proxy is private. Enter your access key to load feeds and save articles. You only need to do this once on this device.</p>
+    <input type="password" name="key" id="keyDlgInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste access key" required>
+    <menu>
+      <button value="cancel" formnovalidate class="btn">Not now</button>
+      <button value="ok" class="btn primary" id="keyDlgSave">Save key</button>
+    </menu>
+  </form>
 </dialog>
 
 <dialog id="noteDlg" class="dlg">

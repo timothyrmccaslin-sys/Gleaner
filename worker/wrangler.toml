@@ -6,3 +6,5 @@ workers_dev = true
 [vars]
 # Comma-separated list of origins allowed to use the proxy (localhost is always allowed for dev).
 ALLOWED_ORIGINS = "https://timothyrmccaslin-sys.github.io"
+
+# ACCESS_KEY is a secret, not a var: set it with `npx wrangler secret put ACCESS_KEY`.
