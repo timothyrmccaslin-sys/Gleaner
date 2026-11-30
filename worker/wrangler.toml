@@ -1,0 +1,8 @@
+name = "gleaner-proxy"
+main = "proxy.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[vars]
+# Comma-separated list of origins allowed to use the proxy (localhost is always allowed for dev).
+ALLOWED_ORIGINS = "https://timothyrmccaslin-sys.github.io"

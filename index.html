@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src * data: blob:; media-src * data: blob:; connect-src *; frame-src 'self' blob:; object-src 'none'; base-uri 'self' https: http:; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Gleaner</title>
+<meta name="description" content="A fast, offline-first RSS reader with categories, full-article saving and highlights.">
+<meta name="theme-color" content="#f6f1e7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16140f" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Gleaner">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="src/styles.css">
+<link rel="modulepreload" href="src/app.js">
+<script type="module" src="src/app.js"></script>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar" id="sidebar" aria-label="Feeds and categories">
+    <div class="brand">
+      <img src="icons/icon-192.png" alt="" width="28" height="28">
+      <span>Gleaner</span>
+      <button class="icon-btn only-narrow" id="closeSidebar" aria-label="Close menu">✕</button>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="sidebar-actions">
+      <button class="btn primary" id="addFeedBtn">＋ Add feed</button>
+      <button class="btn" id="manageBtn">Organize</button>
+      <button class="btn" id="settingsBtn" aria-label="Settings">⚙︎</button>
+    </div>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="list-pane" id="listPane">
+    <header class="topbar">
+      <button class="icon-btn only-narrow" id="menuBtn" aria-label="Open menu">☰</button>
+      <h1 class="view-title" id="viewTitle">All articles</h1>
+      <button class="icon-btn" id="refreshBtn" aria-label="Refresh feeds" title="Refresh">⟳</button>
+    </header>
+    <div class="toolbar" id="toolbar">
+      <div class="seg" role="radiogroup" aria-label="Sort order" id="sortSeg">
+        <button role="radio" data-sort="latest" aria-checked="true">Latest</button>
+        <button role="radio" data-sort="oldest" aria-checked="false">Oldest</button>
+      </div>
+      <div class="seg" role="radiogroup" aria-label="Time filter" id="timeSeg">
+        <button role="radio" data-time="today" aria-checked="false">Today</button>
+        <button role="radio" data-time="week" aria-checked="false">Week</button>
+        <button role="radio" data-time="month" aria-checked="false">Month</button>
+        <button role="radio" data-time="all" aria-checked="true">All</button>
+      </div>
+      <label class="unread-toggle"><input type="checkbox" id="unreadOnly" role="switch"> Unread</label>
+    </div>
+    <div class="status" id="status" aria-live="polite"></div>
+    <ul class="items" id="items" role="list"></ul>
+    <div class="empty" id="empty" hidden></div>
+    <div id="sentinel" aria-hidden="true"></div>
+  </main>
+
+  <section class="reader-pane" id="readerPane" aria-label="Article">
+    <div class="reader-empty" id="readerEmpty">
+      <img src="icons/icon-192.png" alt="" width="64" height="64">
+      <p>Select an article to read.</p>
+    </div>
+    <article class="reader" id="reader" hidden></article>
+  </section>
+</div>
+
+<div class="selbar" id="selbar" hidden>
+  <button class="btn primary" id="hlBtn">Highlight</button>
+  <button class="btn" id="hlNoteBtn">＋ Note</button>
+</div>
+
+<div popover id="hlPop" class="hl-pop"></div>
+<div class="toast" id="toast" popover="manual" role="status"></div>
+
+<dialog id="addDlg" class="dlg">
+  <form method="dialog" id="addForm">
+    <h2>Add a feed</h2>
+    <label>Feed or website URL
+      <input type="text" name="url" required placeholder="example.com or https://example.com/feed" autocomplete="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false">
+    </label>
+    <label>Category
+      <select name="category" id="addCat"></select>
+    </label>
+    <label class="new-cat" hidden>New category name
+      <input name="newCat" placeholder="e.g. News">
+    </label>
+    <p class="hint" id="addHint">Paste a feed URL or any site address — Gleaner will look for its feed.</p>
+    <menu>
+      <button value="cancel" formnovalidate class="btn">Cancel</button>
+      <button value="ok" class="btn primary" id="addSubmit">Add</button>
+    </menu>
+  </form>
+</dialog>
+
+<dialog id="manageDlg" class="dlg wide">
+  <div class="dlg-head"><h2>Organize</h2><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+  <div class="row">
+    <input id="newCatInput" placeholder="New category name">
+    <button class="btn primary" id="newCatBtn">Create</button>
+  </div>
+  <div id="manageBody"></div>
+</dialog>
+
+<dialog id="settingsDlg" class="dlg wide">
+  <div class="dlg-head"><h2>Settings</h2><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+  <section>
+    <h3>Fetch proxy</h3>
+    <p class="hint">Most sites don't allow browsers to read their feeds directly. Gleaner tries a direct fetch first, then this proxy.</p>
+    <div class="row"><input id="proxyInput" type="url" placeholder="https://your-proxy.workers.dev/"><button class="btn" id="proxySave">Save</button></div>
+  </section>
+  <section>
+    <h3>Reading</h3>
+    <label class="check"><input type="checkbox" id="autoRefresh" role="switch"> Refresh feeds when the app opens</label>
+    <label class="check"><input type="checkbox" id="markOnOpen" role="switch"> Mark articles read when opened</label>
+    <label>Keep unsaved articles for
+      <select id="retention"><option value="14">2 weeks</option><option value="30">1 month</option><option value="90">3 months</option><option value="365">1 year</option><option value="0">Forever</option></select>
+    </label>
+  </section>
+  <section>
+    <h3>Import &amp; export</h3>
+    <div class="btn-grid">
+      <button class="btn" id="opmlImport">Import OPML…</button>
+      <button class="btn" id="opmlExport">Export OPML</button>
+      <button class="btn" id="hlExportAll">Export all highlights (JSON)</button>
+    </div>
+    <input type="file" id="opmlFile" accept=".opml,.xml,text/xml,application/xml" hidden>
+  </section>
+  <section>
+    <h3>Storage</h3>
+    <p class="hint" id="storageInfo">…</p>
+    <button class="btn" id="persistBtn">Ask browser to keep data permanently</button>
+  </section>
+  <p class="hint">Gleaner keeps everything on this device in IndexedDB. <a href="https://github.com/timothyrmccaslin-sys/Gleaner" target="_blank" rel="noopener">Source &amp; credits</a></p>
+</dialog>
+
+<dialog id="noteDlg" class="dlg">
+  <form method="dialog">
+    <h2>Highlight note</h2>
+    <blockquote id="noteQuote"></blockquote>
+    <textarea name="note" id="noteText" rows="4" placeholder="Add a note (optional)"></textarea>
+    <menu>
+      <button value="cancel" formnovalidate class="btn">Cancel</button>
+      <button value="ok" class="btn primary">Save</button>
+    </menu>
+  </form>
+</dialog>
+</body>
+</html>
