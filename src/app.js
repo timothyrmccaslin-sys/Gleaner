@@ -6,7 +6,8 @@ import { saveFavorite, hydrateAssets, snapshotForFrame, removeFavorite } from '.
 import { sanitize } from './sanitize.js';
 import { fetchText, DEFAULT_PROXY } from './net.js';
 import { Readability } from '../vendor/readability-esm.js';
-import { syncNow, startAutoSync, syncState, downloadBundle, pendingCount } from './sync.js';
+import { syncNow, startAutoSync, syncState, downloadBundle, pendingCount, inWindow } from './sync.js';
+import { startPresence, listDevices, pullFrom, p2pState } from './p2p.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, props = {}, ...kids) => {
@@ -191,7 +192,7 @@ async function buildList() {
   let list;
   if (r.view === 'favorites') {
     const favs = await db.getAll('favorites');
-    favMeta = favs.map(f => ({ id: f.id, feedId: f.feedId, title: f.title, link: f.url, published: f.savedAt, pub: f.published, excerpt: f.excerpt || f.textContent?.slice(0, 280), image: '', read: true, feedTitle: f.siteName || f.feedTitle, _fav: true, _img: f.assets?.[f.thumbAsset ?? 0] }));
+    favMeta = favs.map(f => ({ _local: !inWindow('favorites', f), id: f.id, feedId: f.feedId, title: f.title, link: f.url, published: f.savedAt, pub: f.published, excerpt: f.excerpt || f.textContent?.slice(0, 280), image: '', read: true, feedTitle: f.siteName || f.feedTitle, _fav: true, _img: f.assets?.[f.thumbAsset ?? 0] }));
     list = favMeta.filter(i => i.published >= cutoff);
   } else if (r.view === 'highlights') {
     return renderHighlightsView();
@@ -229,7 +230,8 @@ function rowFor(i) {
     el('a', { href: hashFor({ ...S.route, article: i.id }) },
       el('div', { class: 'meta' }, !i.read ? el('span', { class: 'dot', 'aria-label': 'unread' }) : null, el('span', { class: 'feed', text: feed }), el('span', { text: '· ' + ago(i.published) }),
         S.favIds.has(i.id) ? el('span', { class: 'star', 'aria-label': 'favorite', text: '★' }) : null,
-        S.hlCount.get(i.id) ? el('span', { title: 'highlights', text: `✎${S.hlCount.get(i.id)}` }) : null),
+        S.hlCount.get(i.id) ? el('span', { title: 'highlights', text: `✎${S.hlCount.get(i.id)}` }) : null,
+        i._local ? el('span', { class: 'local-badge', title: 'Favorited more than 30 days ago — kept on this device, no longer in cloud sync', text: 'this device' }) : null),
       el('div', { class: 'title', text: i.title }),
       i.excerpt ? el('div', { class: 'excerpt', text: i.excerpt }) : null,
       img ? el('img', { class: 'thumb', src: img, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', onerror: e => e.target.remove() }) : null));
@@ -593,6 +595,51 @@ async function renderSyncInfo() {
   box.textContent = `${syncState.running ? 'Syncing…' : syncState.lastError ? '⚠ ' + syncState.status : last ? 'Last synced ' + ago(last) + ' (' + fmtDate(last) + ')' : (S.settings.accessKey ? 'Not synced yet' : 'Add your access key to sync')}${pend ? ` · ${pend} change${pend > 1 ? 's' : ''} waiting` : ''}`;
 }
 $('#syncBtn').addEventListener('click', async () => { $('#syncBtn').disabled = true; await syncNow('manual'); $('#syncBtn').disabled = false; renderSyncInfo(); toast(syncState.lastError ? 'Sync failed: ' + syncState.lastError : 'Synced'); });
+// ---- Sync from device (P2P) ----
+let p2pPick = null;
+async function renderP2PList() {
+  const box = $('#p2pList');
+  box.replaceChildren(el('p', { class: 'hint', text: 'Looking for your devices…' }));
+  let devs = [];
+  try { devs = await listDevices(); } catch (e) { box.replaceChildren(el('p', { class: 'hint error', text: e.message })); return; }
+  if (!devs.length) { box.replaceChildren(el('p', { class: 'hint', text: 'No other devices online. Open Gleaner on the other device (with your access key saved), keep it in front, then tap “Look again”.' })); $('#p2pGo').disabled = true; return; }
+  if (!devs.some(d => d.device_id === p2pPick)) p2pPick = devs[0].device_id;
+  box.replaceChildren(...devs.map((d, i) => el('label', { class: 'p2p-dev' },
+    el('input', { type: 'radio', name: 'p2pdev', value: d.device_id, checked: d.device_id === p2pPick, onchange: () => { p2pPick = d.device_id; } }),
+    el('span', { class: 'n' }, el('strong', { text: d.name }), i === 0 ? el('span', { class: 'badge', text: 'most recently updated' }) : null),
+    el('span', { class: 'hint', text: `${d.fav_count} favorite${d.fav_count === 1 ? '' : 's'} · updated ${d.last_updated ? ago(d.last_updated) : 'never'} · seen ${ago(d.seen_at)}` }))));
+  $('#p2pGo').disabled = false;
+}
+$('#p2pBtn').addEventListener('click', () => { $('#p2pStatus').textContent = ''; $('#p2pProg').hidden = true; $('#p2pDlg').showModal(); renderP2PList(); });
+$('#p2pRefresh').addEventListener('click', renderP2PList);
+$('#p2pGo').addEventListener('click', async () => {
+  const target = p2pPick; if (!target) return;
+  const go = $('#p2pGo'), prog = $('#p2pProg'), st = $('#p2pStatus');
+  go.disabled = true; prog.hidden = false; prog.removeAttribute('value');
+  try {
+    const r = await pullFrom(target, p => {
+      if (p.total != null) { prog.max = Math.max(1, p.total); prog.value = p.done; }
+      st.textContent = p.total != null ? `${p.phase} ${p.done}/${p.total}${p.skipped ? ` · ${p.skipped} already here` : ''}${p.title ? ` · ${p.title.slice(0, 50)}` : ''}${p.bytes ? ` · ${(p.bytes / 1048576).toFixed(1)} MB` : ''}` : p.phase;
+    });
+    prog.max = 1; prog.value = 1;
+    st.textContent = `Done: copied ${r.copied} favorite${r.copied === 1 ? '' : 's'} (${(r.bytes / 1048576).toFixed(1)} MB) and ${r.highlights} highlight${r.highlights === 1 ? '' : 's'} from ${r.from}; ${r.skipped} already on this device.`;
+    S.lastP2P = r;
+    await loadAll(); renderNav(); await buildList();
+  } catch (e) { st.textContent = '⚠ ' + e.message; prog.hidden = true; S.lastP2PError = e.message; }
+  finally { go.disabled = false; }
+});
+function askConsent(who) {
+  return new Promise(res => {
+    const dlg = $('#consentDlg');
+    $('#consentMsg').textContent = `“${who}” wants to copy your favorites and highlights from this device.`;
+    const t = setTimeout(() => dlg.open && dlg.close('cancel'), 60000);
+    dlg.addEventListener('close', () => { clearTimeout(t); res(dlg.returnValue === 'ok'); }, { once: true });
+    dlg.returnValue = '';
+    if (!dlg.open) dlg.showModal();
+  });
+}
+addEventListener('gleaner:p2p-served', () => toast('Finished sharing favorites'));
+
 addEventListener('gleaner:syncstatus', () => { renderSyncInfo(); $('#syncDot')?.setAttribute('data-state', syncState.running ? 'busy' : syncState.lastError ? 'error' : 'ok'); $('#syncDot')?.setAttribute('title', syncState.status); });
 addEventListener('gleaner:synced', async e => {
   const r = e.detail;
@@ -697,6 +744,7 @@ async function boot() {
     if (!location.hash) history.replaceState(null, '', '#/all');
     await onRoute();
     startAutoSync();
+    startPresence(askConsent);
     if (S.settings.accessKey) await syncNow('open');
     if (shared) { history.replaceState(null, '', location.pathname + location.hash); openAdd(shared); }
     S.ready = true;

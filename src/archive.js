@@ -9,7 +9,7 @@ import { Readability } from '../vendor/readability-esm.js';
 const MAX_IMG = 6 * 1024 * 1024, MAX_TOTAL = 40 * 1024 * 1024, MAX_IMAGES = 60;
 
 export async function saveFavorite(item, feed, onStep = () => {}) {
-  const base = { id: item.id, itemId: item.id, feedId: item.feedId, feedTitle: feed?.title || '', url: item.link, title: item.title, author: item.author, published: item.published, savedAt: Date.now(), feedContent: item.content || item.summary || '' };
+  const base = { id: item.id, itemId: item.id, feedId: item.feedId, feedTitle: feed?.title || '', url: item.link, title: item.title, author: item.author, published: item.published, savedAt: Date.now(), favoritedAt: Date.now(), feedContent: item.content || item.summary || '' };
   let raw = '', finalUrl = item.link, article = null, snapshot = '', fetchError = null;
   try {
     onStep('Fetching page…');

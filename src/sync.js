@@ -6,6 +6,11 @@ import * as db from './db.js';
 import { DEFAULT_PROXY } from './net.js';
 
 const PUSH_BATCH = 20;
+export const WINDOW_DAYS = 30;
+const windowCutoff = () => Date.now() - WINDOW_DAYS * 864e5;
+export const favAt = f => f.favoritedAt || f.savedAt || f.updatedAt || 0;
+/** Favorites (by favorited date) and highlights (by last edit) only sync inside the rolling window. */
+export const inWindow = (store, rec) => store === 'favorites' ? favAt(rec) >= windowCutoff() : store === 'highlights' ? (rec.updatedAt || 0) >= windowCutoff() : true;
 const PART = 900 * 1024;
 const LOCAL_ONLY_FEED = ['lastFetched', 'error'];
 const FAV_HEAVY = ['contentHtml', 'snapshotHtml', 'rawHtml', 'assets', 'feedContent', 'textContent'];
@@ -36,11 +41,11 @@ async function gzip(bytes) {
   const out = await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
   return { bytes: new Uint8Array(out), enc: 'gzip' };
 }
-async function gunzip(bytes, enc) {
+export async function gunzip(bytes, enc) {
   if (enc !== 'gzip') return bytes;
   return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
 }
-async function packFavorite(fav) {
+export async function packFavorite(fav) {
   const assets = fav.assets || [];
   const bins = await Promise.all(assets.map(a => a.blob.arrayBuffer()));
   const header = new TextEncoder().encode(JSON.stringify({
@@ -55,7 +60,7 @@ async function packFavorite(fav) {
   for (const b of bins) { buf.set(new Uint8Array(b), off); off += b.byteLength; }
   return gzip(buf);
 }
-function unpackFavorite(buf) {
+export function unpackFavorite(buf) {
   const hlen = new DataView(buf.buffer, buf.byteOffset).getUint32(0);
   const h = JSON.parse(new TextDecoder().decode(buf.subarray(4, 4 + hlen)));
   let off = 4 + hlen;
@@ -98,18 +103,20 @@ async function push(ep) {
   for (;;) {
     const entries = (await db.getAll('outbox')).sort((a, b) => a.updatedAt - b.updatedAt).slice(0, PUSH_BATCH);
     if (!entries.length) return pushed;
-    const changes = [];
+    const changes = [], skipped = [];
     for (const e of entries) {
       if (e.deleted) { changes.push({ store: e.store, id: e.id, updatedAt: e.updatedAt, deleted: true }); continue; }
       const rec = await db.get(e.store, e.id);
       if (!rec) { changes.push({ store: e.store, id: e.id, updatedAt: e.updatedAt, deleted: true }); continue; }
+      if (!inWindow(e.store, rec)) { skipped.push(e); continue; } // older than the window: stays on this device only
       if (e.store === 'favorites' && !rec._pending && (!rec.bundle || rec.bundle.ver !== rec.updatedAt)) {
         state.status = `Uploading “${(rec.title || '').slice(0, 40)}”…`; emit('gleaner:syncstatus', state);
         rec.bundle = await uploadBundle(ep, rec);
         await db.put('favorites', rec, { fromSync: true }); // keep updatedAt; just remember the bundle
       }
-      changes.push({ store: e.store, id: e.id, updatedAt: rec.updatedAt || e.updatedAt, data: JSON.stringify(toWire(e.store, rec)) });
+      changes.push({ store: e.store, id: e.id, updatedAt: rec.updatedAt || e.updatedAt, data: JSON.stringify(toWire(e.store, rec)), ...(e.store === 'favorites' ? { favoritedAt: favAt(rec) } : {}) });
     }
+    if (!changes.length) { await db.delMany('outbox', skipped.map(e => e.key)); pushed += entries.length; continue; }
     await api(ep, 'push', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ changes }) });
     // remove entries unless they changed again meanwhile
     const now = await Promise.all(entries.map(e => db.get('outbox', e.key)));

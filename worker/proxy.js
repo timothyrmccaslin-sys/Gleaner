@@ -18,8 +18,9 @@
  *   npx wrangler secret put ACCESS_KEY
  * If the secret is missing the proxy refuses everything (fails closed).
  *
- * Sync (same key): /sync/pull, /sync/push, /sync/blob/:favId[/:part] backed by D1 (binding DB).
- * See syncHandler() below.
+ * Sync (same key): /sync/pull, /sync/push, /sync/blob/:favId[/:part], /sync/prune backed by D1
+ * (binding DB). Favorites and highlights sync inside a rolling window (SYNC_WINDOW_DAYS, default 30):
+ * older rows are hard-deleted by a daily cron (no tombstones), so devices keep their copies.
  */
 
 const MAX_BYTES = 15 * 1024 * 1024;
@@ -29,6 +30,9 @@ const DEFAULT_ORIGINS = 'https://timothyrmccaslin-sys.github.io';
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 GleanerRSS/1.0 (+https://github.com/timothyrmccaslin-sys/Gleaner)';
 
 export default {
+  async scheduled(event, env, ctx) {
+    if (env.DB) ctx.waitUntil(pruneWindow(env, null));
+  },
   async fetch(request, env) {
     const origin = request.headers.get('Origin') || '';
     const allowed = isAllowedOrigin(origin, env);
@@ -188,6 +192,24 @@ function json(obj, cors, status = 200) {
 // ---------------- Sync (D1) ----------------
 const STORES = new Set(['categories', 'feeds', 'favorites', 'highlights', 'settings', 'reads']);
 const MAX_PUSH = 24;              // worst case 24 upserts + 24 blob deletes + 1 = 49 D1 queries (free plan cap: 50)
+const DAY = 864e5;
+const windowMs = env => Math.max(1, Number((env && env.SYNC_WINDOW_DAYS) || 30)) * DAY;
+// Window-limited stores: favorites age by when they were favorited, highlights by their last edit.
+const WINDOW_SQL = `NOT ((store = 'favorites' AND COALESCE(fav_at, updated_at) < ?) OR (store = 'highlights' AND updated_at < ?))`;
+
+/** Hard-delete rows that aged out of the sync window (all spaces, or one). Never writes tombstones. */
+async function pruneWindow(env, space) {
+  const cutoff = Date.now() - windowMs(env);
+  const db = env.DB;
+  const sp = space === null ? '' : 'AND space = ?2';
+  const bind = st => space === null ? st.bind(cutoff) : st.bind(cutoff, space);
+  const res = await db.batch([
+    bind(db.prepare(`DELETE FROM blobs WHERE (space, fav_id) IN (SELECT space, id FROM records WHERE store = 'favorites' AND COALESCE(fav_at, updated_at) < ?1 ${sp})`)),
+    bind(db.prepare(`DELETE FROM records WHERE store = 'favorites' AND COALESCE(fav_at, updated_at) < ?1 ${sp}`)),
+    bind(db.prepare(`DELETE FROM records WHERE store = 'highlights' AND updated_at < ?1 ${sp}`)),
+  ]);
+  return { cutoff, blobParts: res[0].meta.changes, favorites: res[1].meta.changes, highlights: res[2].meta.changes };
+}
 const MAX_DATA = 256 * 1024;      // per record JSON
 const MAX_PART = 1024 * 1024;     // per blob part (D1 rows max out at 2 MB)
 const MAX_PARTS = 64;
@@ -204,9 +226,12 @@ async function syncHandler(request, env, url, cors) {
   if (op === 'pull' && request.method === 'GET') {
     const since = Math.max(0, parseInt(url.searchParams.get('since') || '0', 10) || 0);
     const limit = Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit') || '500', 10) || 500));
-    const { results } = await db.prepare('SELECT store, id, data, updated_at, deleted, seq FROM records WHERE space = ? AND seq > ? ORDER BY seq LIMIT ?').bind(space, since, limit).all();
+    const cutoff = Date.now() - windowMs(env);
+    // Read one page by seq, then drop aged-out rows (so the cursor still advances past them).
+    const { results } = await db.prepare('SELECT store, id, data, updated_at, deleted, seq, fav_at FROM records WHERE space = ? AND seq > ? ORDER BY seq LIMIT ?').bind(space, since, limit).all();
     const next = results.length ? results[results.length - 1].seq : since;
-    return json({ changes: results, next, more: results.length === limit }, cors);
+    const changes = results.filter(r => !((r.store === 'favorites' && (r.fav_at ?? r.updated_at) < cutoff) || (r.store === 'highlights' && r.updated_at < cutoff)));
+    return json({ changes, next, more: results.length === limit, windowDays: windowMs(env) / DAY }, cors);
   }
 
   if (op === 'push' && request.method === 'POST') {
@@ -216,11 +241,12 @@ async function syncHandler(request, env, url, cors) {
     const changes = Array.isArray(body && body.changes) ? body.changes : null;
     if (!changes || changes.length > MAX_PUSH) return err(400, `Send 1-${MAX_PUSH} changes`, cors);
     const stmts = [];
-    const upsert = db.prepare(`INSERT INTO records (space, store, id, data, updated_at, deleted, seq)
-      VALUES (?7, ?1, ?2, ?3, ?4, ?5, (SELECT v FROM counter WHERE k = 1) + ?6)
-      ON CONFLICT (space, store, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, deleted = excluded.deleted, seq = excluded.seq
+    const upsert = db.prepare(`INSERT INTO records (space, store, id, data, updated_at, deleted, seq, fav_at)
+      VALUES (?7, ?1, ?2, ?3, ?4, ?5, (SELECT v FROM counter WHERE k = 1) + ?6, ?8)
+      ON CONFLICT (space, store, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, deleted = excluded.deleted, seq = excluded.seq, fav_at = excluded.fav_at
       WHERE excluded.updated_at > records.updated_at`);
-    let n = 0;
+    const cutoff = Date.now() - windowMs(env);
+    let n = 0, skipped = 0;
     for (const c of changes) {
       if (!c || !STORES.has(c.store) || typeof c.id !== 'string' || !c.id || c.id.length > 200) return err(400, 'Bad change', cors);
       const updated = Number(c.updatedAt);
@@ -228,12 +254,52 @@ async function syncHandler(request, env, url, cors) {
       const deleted = c.deleted ? 1 : 0;
       const data = deleted ? null : (typeof c.data === 'string' ? c.data : JSON.stringify(c.data ?? null));
       if (data && data.length > MAX_DATA) return err(413, 'Record too large', cors);
-      stmts.push(upsert.bind(c.store, c.id, data, updated, deleted, ++n, space));
+      // Favorites carry favoritedAt; an explicit unfavorite (tombstone) ages from the moment it happened.
+      let favAt = null;
+      if (c.store === 'favorites') favAt = deleted ? updated : (Number(c.favoritedAt) || updated);
+      const aged = (c.store === 'favorites' && favAt < cutoff) || (c.store === 'highlights' && updated < cutoff);
+      if (aged) { skipped++; continue; } // outside the sync window: accepted but not stored
+      stmts.push(upsert.bind(c.store, c.id, data, updated, deleted, ++n, space, favAt));
       if (deleted && c.store === 'favorites') stmts.push(db.prepare('DELETE FROM blobs WHERE space = ? AND fav_id = ?').bind(space, c.id));
     }
-    stmts.push(db.prepare('UPDATE counter SET v = v + ? WHERE k = 1').bind(n));
-    await db.batch(stmts); // one transaction
-    return json({ ok: true, count: n }, cors);
+    if (n) {
+      stmts.push(db.prepare('UPDATE counter SET v = v + ? WHERE k = 1').bind(n));
+      await db.batch(stmts); // one transaction
+    }
+    return json({ ok: true, count: n, skipped }, cors);
+  }
+
+  // ---- device-to-device (WebRTC) signaling: presence + short-lived offers/answers ----
+  if (op === 'presence' && request.method === 'POST') {
+    const b = await request.json();
+    const id = String(b.deviceId || '');
+    if (!/^[a-zA-Z0-9-]{8,64}$/.test(id)) return err(400, 'Bad deviceId', cors);
+    const now = Date.now();
+    const res = await db.batch([
+      db.prepare(`INSERT INTO presence (space, device_id, name, last_updated, fav_count, seen_at) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (space, device_id) DO UPDATE SET name = excluded.name, last_updated = excluded.last_updated, fav_count = excluded.fav_count, seen_at = excluded.seen_at`)
+        .bind(space, id, String(b.name || 'Device').slice(0, 60), Number(b.lastUpdated) || 0, Number(b.favCount) || 0, now),
+      db.prepare('SELECT device_id, name, last_updated, fav_count, seen_at FROM presence WHERE space = ? AND seen_at > ?').bind(space, now - 60000),
+      db.prepare('SELECT id, from_device, kind, payload, created_at FROM signals WHERE space = ? AND to_device = ? ORDER BY id').bind(space, id),
+      db.prepare('DELETE FROM signals WHERE space = ? AND (to_device = ? OR created_at < ?)').bind(space, id, now - 300000),
+      db.prepare('DELETE FROM presence WHERE seen_at < ?').bind(now - 7 * 864e5),
+    ]);
+    return json({ now, devices: res[1].results, signals: res[2].results }, cors);
+  }
+  if (op === 'signal' && request.method === 'POST') {
+    const b = await request.json();
+    const okId = v => /^[a-zA-Z0-9-]{8,64}$/.test(String(v || ''));
+    if (!okId(b.to) || !okId(b.from)) return err(400, 'Bad device id', cors);
+    if (!['offer', 'answer', 'decline', 'bye'].includes(b.kind)) return err(400, 'Bad kind', cors);
+    const payload = JSON.stringify(b.payload ?? null);
+    if (payload.length > 64 * 1024) return err(413, 'Signal too large', cors);
+    await db.prepare('INSERT INTO signals (space, to_device, from_device, kind, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(space, b.to, b.from, b.kind, payload, Date.now()).run();
+    return json({ ok: true }, cors);
+  }
+
+  if (op === 'prune' && request.method === 'POST') {
+    return json({ ok: true, ...(await pruneWindow(env, space)) }, cors);
   }
 
   if (op === 'blob') {

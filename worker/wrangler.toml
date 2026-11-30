@@ -6,6 +6,11 @@ workers_dev = true
 [vars]
 # Comma-separated list of origins allowed to use the proxy (localhost is always allowed for dev).
 ALLOWED_ORIGINS = "https://timothyrmccaslin-sys.github.io"
+# Favorites (by favorited date) and highlights (by last edit) older than this are pruned from sync storage.
+SYNC_WINDOW_DAYS = "30"
+
+[triggers]
+crons = ["17 9 * * *"]   # daily prune of aged-out sync rows (09:17 UTC)
 
 # Device sync storage. Create your own with `npx wrangler d1 create gleaner-sync`, then run schema.sql.
 [[d1_databases]]

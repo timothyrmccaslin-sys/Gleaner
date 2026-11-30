@@ -122,8 +122,11 @@
   </section>
   <section>
     <h3>Sync</h3>
-    <p class="hint">Feeds, categories, read state, favorites (full saved copies) and highlights sync between your devices through your private Cloudflare storage, using the access key above.</p>
+    <p class="hint">Feeds, categories, read state and settings sync between your devices through your private Cloudflare storage, using the access key above. <strong>Favorites from the last 30 days sync; older ones stay on this device.</strong> Highlights sync for 30 days after they were last edited.</p>
     <div class="row"><span class="hint" id="syncInfo" style="flex:1">…</span><button class="btn" id="syncBtn">Sync now</button></div>
+    <h3>Sync from device</h3>
+    <p class="hint">Copy <em>all</em> favorites (including older ones) and highlights directly from another of your devices. Gleaner must be open on both at the same time.</p>
+    <button class="btn" id="p2pBtn">Sync from device…</button>
   </section>
   <section>
     <h3>Reading</h3>
@@ -158,6 +161,28 @@
     <menu>
       <button value="cancel" formnovalidate class="btn">Not now</button>
       <button value="ok" class="btn primary" id="keyDlgSave">Save key</button>
+    </menu>
+  </form>
+</dialog>
+
+<dialog id="p2pDlg" class="dlg wide">
+  <div class="dlg-head"><h2>Sync from device</h2><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+  <p class="hint">Devices with Gleaner open right now. The most recently updated one is picked; choose another if you like. Missing favorites (full saved copies) and highlights are copied directly to this device; ones you already have are skipped.</p>
+  <div id="p2pList" class="p2p-list" role="radiogroup" aria-label="Devices"></div>
+  <div class="row"><button class="btn" id="p2pRefresh">Look again</button><span style="flex:1"></span><button class="btn primary" id="p2pGo" disabled>Copy favorites</button></div>
+  <progress id="p2pProg" max="1" value="0" hidden></progress>
+  <p class="hint" id="p2pStatus" aria-live="polite"></p>
+  <p class="hint">Works best on the same Wi-Fi. Some strict networks (like cellular) can block direct device connections.</p>
+</dialog>
+
+<dialog id="consentDlg" class="dlg">
+  <form method="dialog">
+    <h2>Share favorites?</h2>
+    <p id="consentMsg"></p>
+    <p class="hint">Your saved favorites and highlights will be copied directly to that device. Keep Gleaner open until it finishes.</p>
+    <menu>
+      <button value="cancel" class="btn" id="consentNo">Decline</button>
+      <button value="ok" class="btn primary" id="consentYes">Allow</button>
     </menu>
   </form>
 </dialog>
